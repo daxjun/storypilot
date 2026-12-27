@@ -137,15 +137,24 @@ def to_candidate(raw: dict, status: str | None = None, rec: dict | None = None):
     return result
 
 
+def selected_candidate_ids() -> set[str]:
+    """Original global shortlist plus the live top ten per episode."""
+    selected = {c["candidate_id"] for c in top_candidates() if c.get("candidate_id")}
+    episodes = {}
+    for row in all_candidates():
+        if row.get("episode_id") and row.get("candidate_id"):
+            episodes.setdefault(row["episode_id"], []).append(row)
+    for rows in episodes.values():
+        rows.sort(key=lambda row: -(row.get("preliminary_score") or 0))
+        selected.update(row["candidate_id"] for row in rows[:10])
+    return selected
+
+
 @lru_cache(maxsize=1)
 def candidate_state():
     all_done, all_failed = eval_maps()
 
-    selected = {
-        c.get("candidate_id")
-        for c in top_candidates()
-        if c.get("candidate_id")
-    }
+    selected = selected_candidate_ids()
 
     # Only count evaluations belonging to the current top 50.
     done = {
@@ -205,7 +214,7 @@ async def load_live_records(selected_ids: set[str]) -> dict:
 def merge_live_state(base, live_records):
     """Live success supersedes historical failure; original success remains authoritative."""
     rows, original_done, original_failed = base
-    selected = {c.get("candidate_id") for c in top_candidates() if c.get("candidate_id")}
+    selected = selected_candidate_ids()
     done = {cid: {**rec, "result_source": "original"} for cid, rec in original_done.items()}
     failed = dict(original_failed)
     for cid, rec in live_records.items():
@@ -222,7 +231,7 @@ def merge_live_state(base, live_records):
 
 async def current_candidate_state():
     try:
-        selected = {c.get("candidate_id") for c in top_candidates() if c.get("candidate_id")}
+        selected = selected_candidate_ids()
         live = await load_live_records(selected)
         return merge_live_state(candidate_state(), live)
     except Exception as exc:
