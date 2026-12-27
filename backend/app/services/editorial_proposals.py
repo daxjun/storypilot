@@ -21,7 +21,7 @@ def overlaps(s, start, end):
 
 def complete(text):
     text = text.rstrip()
-    return bool(text) and text.endswith((".", "!", "?", "…", '"', "”')) and not text.endswith(("...", "…"))
+    return bool(text) and text.endswith((".", "!", "?", "...", "\u2026", '"', "\u201d")) and not text.endswith(("...", "\u2026"))
 
 def propose(episode: Episode, request: PromoRequest) -> list[dict]:
     timed = sorted((s for s in episode.segments if s.start_seconds is not None and s.end_seconds is not None), key=lambda s: (s.start_seconds, s.source_line_start))
