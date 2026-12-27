@@ -117,6 +117,7 @@ async def episode_results(episode_id: str, x_storypilot_token: str | None = Head
 @router.post("/episode")
 async def evaluate_episode(request: EpisodeRequest, x_storypilot_token: str | None = Header(default=None)):
     authorize(x_storypilot_token)
+    from app import main
     if not blob_ready():
         raise HTTPException(503, "Private Blob storage is required.")
     rows = ranked_episode(request.episode_id)
