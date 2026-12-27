@@ -172,8 +172,26 @@ async def evaluate_episode(request: EpisodeRequest, x_storypilot_token: str | No
             candidates = [CandidateClip.model_validate(r) for r in chunk]
             try:
                 evaluated = await asyncio.wait_for(asyncio.to_thread(evaluator.evaluate_batch_with_score, candidates, episode), timeout=90)
-            except Exception:
-                update_activity(request.episode_id, "failed", error="Gemini or validation failed; see backend logs")
+            except Exception as exc:
+                cause = exc.__cause__ or exc
+                status = getattr(cause, "status_code", None) or getattr(cause, "code", None)
+                if isinstance(cause, (TimeoutError, asyncio.TimeoutError)):
+                    reason = "Evaluation timed out (90 seconds). The provider request may still finish."
+                elif status in (429, "429"):
+                    reason = "Gemini rate limit or quota exceeded (HTTP 429). Check provider quota before retrying."
+                elif status in (401, 403, "401", "403"):
+                    reason = f"Gemini authentication or permission error (HTTP {status})."
+                elif status:
+                    reason = f"Gemini provider error (HTTP {status}). See backend logs."
+                elif type(cause).__name__ == "ValidationError":
+                    reason = "Gemini returned a response that failed schema validation."
+                elif type(cause).__name__ == "JSONDecodeError":
+                    reason = "Gemini returned invalid JSON."
+                elif type(exc).__name__ == "GeminiEvaluatorError":
+                    reason = "Gemini evaluation or evidence validation failed. See backend logs for exact details."
+                else:
+                    reason = f"Evaluation failed ({type(cause).__name__}). See backend logs."
+                update_activity(request.episode_id, "failed", error=reason, completed=len(saved), total=len(rows))
                 log.exception("Batch evaluation failed; stopping without automatic retry")
                 errors.extend(r["candidate_id"] for r in chunk)
                 break
