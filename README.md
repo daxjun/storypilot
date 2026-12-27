@@ -306,3 +306,15 @@ Only successfully evaluated candidates receive a final editorial ranking. Failed
 ## License
 
 No open-source license is currently specified. All rights reserved unless the repository owner adds a license.
+
+
+## V2 editorial preview (development branch)
+
+POST /api/editorial/preview?episode_id=ep_001 with JSON body:
+```json
+{"target_seconds":30,"tolerance_seconds":3,"mode":"flexible","objective":"general","limit":10}
+```
+
+Strict mode sets tolerance to zero. Flexible mode allows up to 3 seconds on either side. Results are screenplay-only boundary proposals, not verified video cuts or semantic rankings. The current deterministic preview does not apply campaign objectives to ranking. An optional backend-only Grok adapter requires XAI_API_KEY and GROK_MODEL; it is not exposed as a public paid endpoint. Install the existing requirements for the deterministic preview; Gemini SDK must also be installed separately before running the legacy Gemini evaluator. Never commit provider keys. Dataset publication requires confirmation of redistribution rights and review of the exact files; no dataset is added in this branch.
+
+Run tests from backend: `python -m pytest tests/test_editorial_proposals.py`.
