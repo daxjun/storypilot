@@ -5,6 +5,7 @@ import json
 import logging
 import os
 import re
+from datetime import datetime, timezone
 
 from fastapi import APIRouter, Header, HTTPException
 
@@ -52,6 +53,22 @@ from pydantic import BaseModel, Field
 LIMIT = 10
 BATCH_SIZE = 5
 _active_episodes: set[str] = set()
+
+_activity: dict[str, dict] = {}
+
+def update_activity(eid: str, stage: str, **details):
+    state = dict(_activity.get(eid, {}))
+    state.update(details)
+    state.update(episode_id=eid, stage=stage, updated_at=datetime.now(timezone.utc).isoformat())
+    _activity[eid] = state
+
+@router.get("/activity/{episode_id}")
+async def episode_activity(episode_id: str, x_storypilot_token: str | None = Header(default=None)):
+    authorize(x_storypilot_token)
+    if not ID_PATTERN.fullmatch(episode_id):
+        raise HTTPException(400, "Invalid episode ID")
+    return _activity.get(episode_id, {"episode_id": episode_id, "stage": "unknown", "updated_at": None})
+
 
 
 class EpisodeRequest(BaseModel):
@@ -126,12 +143,15 @@ async def evaluate_episode(request: EpisodeRequest, x_storypilot_token: str | No
     if request.episode_id in _active_episodes:
         raise HTTPException(409, "This episode is already being evaluated.")
     _active_episodes.add(request.episode_id)
+    _activity.pop(request.episode_id, None)
+    update_activity(request.episode_id, 'checking_cache')
     try:
         try:
             saved = await saved_for(rows)
         except Exception:
             raise HTTPException(503, "Could not read evaluation cache; no model call made.")
         missing = [r for r in rows if r["candidate_id"] not in saved]
+        update_activity(request.episode_id, "cache_checked", completed=len(saved), total=len(rows))
         if not missing:
             return {"episode_id": request.episode_id, "total": len(rows), "completed": len(saved), "new": 0, "results": list(saved.values())}
         if not os.getenv("GEMINI_API_KEY") or not os.getenv("GEMINI_MODEL"):
@@ -147,14 +167,17 @@ async def evaluate_episode(request: EpisodeRequest, x_storypilot_token: str | No
         new = 0
         for offset in range(0, len(missing), BATCH_SIZE):
             chunk = missing[offset:offset+BATCH_SIZE]
+            update_activity(request.episode_id, "gemini_request", batch=offset//BATCH_SIZE+1, batch_total=(len(missing)+BATCH_SIZE-1)//BATCH_SIZE)
             # Validate local inputs before spending quota.
             candidates = [CandidateClip.model_validate(r) for r in chunk]
             try:
                 evaluated = await asyncio.wait_for(asyncio.to_thread(evaluator.evaluate_batch_with_score, candidates, episode), timeout=90)
             except Exception:
+                update_activity(request.episode_id, "failed", error="Gemini or validation failed; see backend logs")
                 log.exception("Batch evaluation failed; stopping without automatic retry")
                 errors.extend(r["candidate_id"] for r in chunk)
                 break
+            update_activity(request.episode_id, "saving_batch")
             for raw, (evaluation, score) in zip(chunk, evaluated):
                 cid = raw["candidate_id"]
                 record = {"candidate_id": cid, "candidate": raw, "evaluation_status": "completed", "saved_at": datetime.now(timezone.utc).isoformat(), "evaluation": evaluation.model_dump(mode="json"), "final_editorial_score": score}
@@ -173,7 +196,14 @@ async def evaluate_episode(request: EpisodeRequest, x_storypilot_token: str | No
                     else:
                         errors.append(cid)
             if errors:
+                update_activity(request.episode_id, "failed", error="Evaluation or save failed", completed=len(saved))
                 break
+            update_activity(request.episode_id, "batch_saved", completed=len(saved))
+        if not errors:
+            update_activity(request.episode_id, "completed", completed=len(saved), total=len(rows))
         return {"episode_id": request.episode_id, "total": len(rows), "completed": len(saved), "new": new, "failed": errors, "results": [saved[r["candidate_id"]] for r in rows if r["candidate_id"] in saved]}
+    except HTTPException as exc:
+        update_activity(request.episode_id, "failed", error=str(exc.detail)[:500])
+        raise
     finally:
         _active_episodes.discard(request.episode_id)
