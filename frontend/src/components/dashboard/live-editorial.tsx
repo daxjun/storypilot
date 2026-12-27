@@ -1,9 +1,10 @@
 "use client";
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { apiFetch } from "@/services/api";
 
+type Activity = {episode_id:string;stage:string;updated_at:string|null;batch?:number;batch_total?:number;completed?:number;total?:number;error?:string};
 type Episode = { episode_id: string; candidate_ids: string[] };
 type RecordResult = { candidate_id?: string; candidate?: { candidate_id?: string }; final_editorial_score: number; evaluation: { hook: string; cliffhanger: string; why_it_works: string } };
 type Result = { total: number; completed: number; new?: number; failed?: string[]; results: RecordResult[] };
@@ -16,6 +17,16 @@ export function LiveEditorial({ onUpdated }: { onUpdated?: () => void }) {
   const [loading,setLoading]=useState(false);
   const active=useRef(false);
   const stopBulk=useRef(false);
+  const [watch,setWatch]=useState("");
+  const [activity,setActivity]=useState<Activity|null>(null);
+  const [pollError,setPollError]=useState("");
+  useEffect(()=>{
+    if(!watch||!token)return;
+    let alive=true;
+    async function poll(){try{const data=await apiFetch<Activity>("/api/editorial/live/activity/"+encodeURIComponent(watch),{headers:{"X-Storypilot-Token":token},cache:"no-store",signal:AbortSignal.timeout(8000)});if(alive){setActivity(data);setPollError("");}}catch(e){if(alive)setPollError(String(e));}}
+    void poll(); const timer=setInterval(poll,3000);
+    return ()=>{alive=false;clearInterval(timer);};
+  },[watch,token]);
   const [bulk,setBulk]=useState<{completed:number;total:number;episode:string;newCount:number;running:boolean}|null>(null);
   const headers={"X-Storypilot-Token":token,"Content-Type":"application/json"};
   async function load() {
@@ -38,7 +49,7 @@ export function LiveEditorial({ onUpdated }: { onUpdated?: () => void }) {
   }
   async function run() {
     if(active.current||!selected)return;
-    active.current=true;setLoading(true);setError("");
+    active.current=true;setLoading(true);setError(""); setActivity(null); setWatch(selected);
     try{
       const data=await apiFetch<Result>("/api/editorial/live/episode",{method:"POST",headers,body:JSON.stringify({episode_id:selected})});
       setResult(data);
@@ -50,6 +61,7 @@ export function LiveEditorial({ onUpdated }: { onUpdated?: () => void }) {
     if(active.current || !episodes.length || !token)return;
     active.current=true; stopBulk.current=false; setLoading(true); setError("");
     let completed=0, total=0, newCount=0, current="";
+    setWatch(""); setActivity(null);
     try {
       // Preflight every episode using read-only requests before spending any quota.
       const states: {episode:Episode; data:Result}[]=[];
@@ -64,6 +76,7 @@ export function LiveEditorial({ onUpdated }: { onUpdated?: () => void }) {
         current=episode.episode_id;
         if(initial.completed===initial.total) continue;
         setBulk({completed,total,episode:current+" — waiting for backend evaluation",newCount,running:true});
+        setActivity(null); setWatch(current);
         const data=await apiFetch<Result>("/api/editorial/live/episode",{method:"POST",headers,body:JSON.stringify({episode_id:current}),signal:AbortSignal.timeout(110000)});
         completed+=data.completed-initial.completed; newCount+=data.new??0;
         setBulk({completed,total,episode:current,newCount,running:true});
@@ -93,6 +106,12 @@ export function LiveEditorial({ onUpdated }: { onUpdated?: () => void }) {
       {bulk&&<><progress className="w-full" value={bulk.completed} max={bulk.total||1}/><p className="text-sm">{bulk.completed}/{bulk.total} candidates evaluated · {bulk.newCount} newly saved</p><p className="text-sm">{bulk.episode||"Checking saved results…"}</p></>}
     </div><label className="text-sm">Episode<select disabled={loading} className="mt-1 block w-full rounded border bg-background p-2" value={selected} onChange={e=>choose(e.target.value)}>{episodes.map(ep=><option key={ep.episode_id} value={ep.episode_id}>{ep.episode_id} — {ep.candidate_ids.length} candidates</option>)}</select></label>
     <Button disabled={!selected||!token||loading||!!result&&result.completed===result.total} onClick={run}>{loading?"Loading / evaluating…":result&&result.completed===result.total?"All evaluated":"Evaluate missing candidates (max 10)"}</Button></>}
+    {watch&&<div className="space-y-1 rounded border p-3" aria-live="polite">
+      <p className="font-semibold">Backend monitor · {watch}</p>
+      {activity&&activity.stage!=="unknown"?<><p>{({checking_cache:"Checking saved results",cache_checked:"Cache checked",gemini_request:"Waiting for Gemini response",saving_batch:"Saving evaluated candidates",batch_saved:"Batch saved",completed:"Episode completed",failed:"Backend reported failure"} as Record<string,string>)[activity.stage]??activity.stage}</p>{activity.batch&&<p>Batch {activity.batch} of {activity.batch_total}</p>}{activity.completed!==undefined&&<p>{activity.completed}/{activity.total} saved for this episode</p>}{activity.updated_at&&<p className="text-sm">Last backend update: {new Date(activity.updated_at).toLocaleTimeString()}</p>}{activity.error&&<p role="alert" className="text-destructive">{activity.error}</p>}{activity.stage==="gemini_request"&&activity.updated_at&&Date.now()-Date.parse(activity.updated_at)>95000&&<p>Backend stage is older than 95 seconds. This is not proof that Gemini is still running.</p>}</>:<p>No active backend stage reported. The request may not have reached this instance, or processing has not started.</p>}
+      {pollError&&<p role="alert">Monitor unavailable: {pollError}</p>}
+      <p className="text-xs text-muted-foreground">Polls every 3 seconds. “Waiting for Gemini” confirms the backend entered the request stage, not that Gemini is still processing.</p>
+    </div>}
     {error&&<p role="alert" className="text-sm text-destructive">{error}</p>}
     {result&&<div className="space-y-3 text-sm"><p className="font-semibold">{result.completed}/{result.total} evaluated{result.new!==undefined?" · "+result.new+" newly saved":""}</p>{result.results.map(r=><div key={r.candidate_id ?? r.candidate?.candidate_id ?? JSON.stringify(r)} className="rounded border p-3"><p className="font-semibold">{r.candidate_id ?? r.candidate?.candidate_id ?? "Unknown candidate"} · Score: {r.final_editorial_score}</p><p>Hook: {r.evaluation.hook}</p><p>Cliffhanger: {r.evaluation.cliffhanger}</p><p>Why it works: {r.evaluation.why_it_works}</p></div>)}</div>}
   </CardContent></Card>;
