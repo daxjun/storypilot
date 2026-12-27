@@ -196,8 +196,15 @@ async def evaluate_episode(request: EpisodeRequest, x_storypilot_token: str | No
                 errors.extend(r["candidate_id"] for r in chunk)
                 break
             update_activity(request.episode_id, "saving_batch")
-            for raw, (evaluation, score) in zip(chunk, evaluated):
-                cid = raw["candidate_id"]
+            raw_by_id = {raw["candidate_id"]: raw for raw in chunk}
+            candidate_errors = {}
+            for cid, evaluation, score, validation_error in evaluated:
+                raw = raw_by_id[cid]
+                if validation_error:
+                    errors.append(cid)
+                    candidate_errors[cid] = validation_error
+                    log.warning("Candidate %s rejected: %s", cid, validation_error)
+                    continue
                 record = {"candidate_id": cid, "candidate": raw, "evaluation_status": "completed", "saved_at": datetime.now(timezone.utc).isoformat(), "evaluation": evaluation.model_dump(mode="json"), "final_editorial_score": score}
                 try:
                     await put_blob(path_for(cid), json.dumps(record).encode(), access="private", content_type="application/json", cache_control_max_age=0)
@@ -214,7 +221,7 @@ async def evaluate_episode(request: EpisodeRequest, x_storypilot_token: str | No
                     else:
                         errors.append(cid)
             if errors:
-                update_activity(request.episode_id, "failed", error="Evaluation or save failed", completed=len(saved))
+                update_activity(request.episode_id, "failed", error="Evaluation or save failed", candidate_errors=candidate_errors, completed=len(saved), total=len(rows))
                 break
             update_activity(request.episode_id, "batch_saved", completed=len(saved))
         if not errors:
