@@ -61,6 +61,7 @@ export function LiveEditorial({ onUpdated }: { onUpdated?: () => void }) {
     if(active.current || !episodes.length || !token)return;
     active.current=true; stopBulk.current=false; setLoading(true); setError("");
     let completed=0, total=episodes.reduce((sum,ep)=>sum+ep.candidate_ids.length,0), newCount=0, current="";
+    const incomplete:string[]=[];
     setWatch(""); setActivity(null);
     try {
       // Check and process each episode before moving on; no full preflight.
@@ -82,14 +83,16 @@ export function LiveEditorial({ onUpdated }: { onUpdated?: () => void }) {
         if(selected===current) setResult(data);
         onUpdated?.();
         if(data.failed?.length || data.completed!==data.total){
-          throw new Error("Stopped at "+current+". Some results are missing. Saved progress is retained; check Gemini usage before manually resuming.");
+          incomplete.push(current);
+          setBulk({completed,total,episode:current+" incomplete — saved valid results; continuing to next episode",newCount,running:true});
         }
       }
-      if(stopBulk.current)setError("Paused after the current request. Run again to resume; saved candidates are skipped.");
+      if(incomplete.length)setError("Incomplete episodes (no automatic retries): "+incomplete.join(", ")+". Saved progress is retained. "+(stopBulk.current?"Paused by user.":"Other episodes were checked; retry missing candidates only after reviewing errors."));
+      else if(stopBulk.current)setError("Paused after the current request. Run again to resume; saved candidates are skipped.");
     } catch(e){
       setError("Bulk evaluation paused. "+String(e)+" Check usage and the browser network response before manually resuming; a timed-out request may still be running on the server.");
     } finally {
-      setBulk({completed,total,episode:stopBulk.current?"Paused at "+current:completed===total?"All shortlisted candidates checked":"Stopped at "+(current||"initialization")+"; check saved progress before resuming",newCount,running:false});
+      setBulk({completed,total,episode:stopBulk.current?"Paused at "+current:incomplete.length?"Queue checked; "+incomplete.length+" incomplete episode(s)":completed===total?"All shortlisted candidates checked":"Stopped at "+(current||"initialization")+"; check saved progress before resuming",newCount,running:false});
       active.current=false; setLoading(false); onUpdated?.();
     }
   }
@@ -99,7 +102,7 @@ export function LiveEditorial({ onUpdated }: { onUpdated?: () => void }) {
     <Button variant="outline" disabled={!token||loading} onClick={load}>Load episodes</Button>
     {episodes.length>0&&<><div className="space-y-2 rounded border p-3">
       <p className="font-semibold">Evaluate all episodes</p>
-      <p className="text-sm text-muted-foreground">Top 10 shortlisted candidates per episode. Checks and evaluates each episode immediately, up to 5 candidates per Gemini request. Existing results are skipped. Keep this tab open; no automatic retries.</p>
+      <p className="text-sm text-muted-foreground">Top 10 shortlisted candidates per episode. Checks and evaluates each episode immediately, up to 5 candidates per Gemini request. Existing results are skipped. Incomplete episodes are recorded and the queue continues; no automatic retries. Network or request errors still pause the run. Keep this tab open.</p>
       <Button disabled={!token||loading} onClick={runAll}>Evaluate all missing candidates</Button>
       {bulk?.running&&<Button variant="outline" onClick={()=>{stopBulk.current=true;}}>Pause after current episode</Button>}
       {bulk&&<><progress className="w-full" value={bulk.completed} max={bulk.total||1}/><p className="text-sm">{bulk.completed}/{bulk.total} candidates evaluated · {bulk.newCount} newly saved</p><p className="text-sm">{bulk.episode||"Checking saved results…"}</p></>}
