@@ -1,5 +1,6 @@
 
 import os
+import json
 from typing import Any
 
 from dotenv import load_dotenv
@@ -454,6 +455,51 @@ class GeminiEvaluator:
         )
 
         return evaluation
+
+
+    def evaluate_batch_with_score(
+        self, candidates: list[CandidateClip], episode: Episode,
+    ) -> list[tuple[EditorialEvaluation, float]]:
+        """One structured Gemini request for a bounded set of candidates."""
+        if not 1 <= len(candidates) <= 5:
+            raise GeminiEvaluatorError("Batch size must be between 1 and 5.")
+        contexts = []
+        for candidate in candidates:
+            if candidate.episode_id != episode.episode_id:
+                raise GeminiEvaluatorError("Candidate episode mismatch.")
+            segments = build_candidate_context(candidate, episode)
+            if not segments:
+                raise GeminiEvaluatorError("Candidate has no screenplay segments.")
+            contexts.append((candidate, segments))
+        prompt = (
+            "Evaluate EACH of the following independent clip candidates. "
+            "Return a JSON array containing exactly one evaluation per candidate, "
+            "in the same order. Never mix evidence between candidates.\n\n"
+            + "\n\n--- NEXT CANDIDATE ---\n\n".join(
+                build_prompt(c, episode, s) for c, s in contexts
+            )
+        )
+        try:
+            response = self.client.models.generate_content(
+                model=self.model_name,
+                contents=prompt,
+                config=types.GenerateContentConfig(
+                    temperature=0.2,
+                    response_mime_type="application/json",
+                    response_schema=list[EditorialEvaluation],
+                ),
+            )
+            parsed = response.parsed if response.parsed is not None else json.loads(response.text)
+            evaluations = [EditorialEvaluation.model_validate(item) for item in parsed]
+        except Exception as exc:
+            raise GeminiEvaluatorError(f"Gemini batch failed: {exc}") from exc
+        if len(evaluations) != len(contexts):
+            raise GeminiEvaluatorError("Gemini returned an incomplete batch.")
+        result = []
+        for evaluation, (candidate, segments) in zip(evaluations, contexts):
+            self._validate_evaluation(evaluation, candidate, segments)
+            result.append((evaluation, calculate_editorial_score(evaluation)))
+        return result
 
     @staticmethod
     def _validate_evaluation(
