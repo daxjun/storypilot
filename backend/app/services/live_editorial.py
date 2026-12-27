@@ -216,7 +216,7 @@ async def evaluate_episode(request: EpisodeRequest, x_storypilot_token: str | No
                         existing = await read_saved(cid)
                     except Exception:
                         existing = None
-                    if existing:
+                    if existing and existing.get("evaluation_status") == "completed":
                         saved[cid] = existing
                     else:
                         errors.append(cid)
