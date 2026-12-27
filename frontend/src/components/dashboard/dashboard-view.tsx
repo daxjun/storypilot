@@ -27,6 +27,7 @@ import {
 import { PipelineProgress } from "./pipeline-progress";
 import { RecentActivity } from "./recent-activity";
 import { EditorialPreview } from "./editorial-preview";
+import { LiveEditorial } from "./live-editorial";
 
 export function DashboardView() {
   const {
@@ -152,6 +153,7 @@ export function DashboardView() {
           </section>
 
           <EditorialPreview />
+          <LiveEditorial />
           <RecentActivity events={data.recent_activity} />
         </div>
       )}
