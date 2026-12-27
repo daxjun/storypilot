@@ -15,7 +15,7 @@ export function LiveEditorial({ onUpdated }: { onUpdated?: () => void }) {
   const [error,setError]=useState("");
   const [loading,setLoading]=useState(false);
   const active=useRef(false);
-  const headers={"X-Storypilot-Token":token};
+  const headers={"X-Storypilot-Token":token,"Content-Type":"application/json"};
   async function load() {
     if(active.current)return;
     active.current=true; setLoading(true); setError("");
