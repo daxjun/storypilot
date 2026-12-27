@@ -489,16 +489,37 @@ class GeminiEvaluator:
                     response_schema=list[EditorialEvaluation],
                 ),
             )
-            parsed = response.parsed if response.parsed is not None else json.loads(response.text)
-            evaluations = [EditorialEvaluation.model_validate(item) for item in parsed]
+            # Parse raw JSON first: SDK schema parsing can reject the whole array
+            # before we have a chance to salvage individually valid candidates.
+            parsed = json.loads(response.text)
         except Exception as exc:
             raise GeminiEvaluatorError(f"Gemini batch failed: {exc}") from exc
-        if len(evaluations) != len(contexts):
-            raise GeminiEvaluatorError("Gemini returned an incomplete batch.")
+        if not isinstance(parsed, list):
+            raise GeminiEvaluatorError("Gemini returned a non-array batch.")
+        expected = {c.candidate_id: (c, segs) for c, segs in contexts}
+        counts = {}
+        for item in parsed:
+            if isinstance(item, dict) and isinstance(item.get("candidate_id"), str):
+                cid = item["candidate_id"]
+                counts[cid] = counts.get(cid, 0) + 1
         result = []
-        for evaluation, (candidate, segments) in zip(evaluations, contexts):
-            self._validate_evaluation(evaluation, candidate, segments)
-            result.append((evaluation, calculate_editorial_score(evaluation)))
+        for item in parsed:
+            cid = item.get("candidate_id") if isinstance(item, dict) else None
+            if cid not in expected or counts.get(cid) != 1:
+                continue
+            candidate, segments = expected[cid]
+            try:
+                evaluation = EditorialEvaluation.model_validate(item)
+                self._validate_evaluation(evaluation, candidate, segments)
+                score = calculate_editorial_score(evaluation)
+                result.append((cid, evaluation, score, None))
+            except Exception as exc:
+                # Do not log raw screenplay or provider output.
+                reason = str(exc)[:300] if isinstance(exc, GeminiEvaluatorError) else type(exc).__name__
+                result.append((cid, None, None, reason))
+        returned = {row[0] for row in result}
+        for cid in expected.keys() - returned:
+            result.append((cid, None, None, "Missing or duplicate candidate ID in Gemini response"))
         return result
 
     @staticmethod
