@@ -105,16 +105,15 @@ async def evaluate_live(candidate_id: str, x_storypilot_token: str | None = Head
         raise HTTPException(503, "Gemini key or explicit model is not configured.")
     from app.models.candidate import CandidateClip
     from app.models.episode import Episode
-    from app.services.gemini_evaluator import GeminiEvaluator
+    try:
+        from app.services.gemini_evaluator import GeminiEvaluator
+    except ImportError:
+        log.exception("Gemini SDK import failed")
+        raise HTTPException(503, "Gemini SDK is unavailable in this deployment.")
     try:
         candidate = CandidateClip.model_validate(raw)
-        # Use the same episode loader as the existing evaluator scripts.
-        from app.services.structured_parser import parse_structured_episode_text
-        from pathlib import Path
-        source = Path(main.__file__).resolve().parents[1] / "data" / "real" / f"{candidate.episode_id}.txt"
-        if not source.is_file():
-            raise HTTPException(503, "Screenplay source is unavailable in this deployment.")
-        episode = parse_structured_episode_text(source.read_text(encoding="utf-8"), candidate.episode_id, source.name)
+        # Reuse the existing Blob-aware episode loader.
+        episode = Episode.model_validate(await main.parse_episode_file(candidate.episode_id))
         if not isinstance(episode, Episode):
             raise TypeError("Parser did not return an Episode")
     except HTTPException:
