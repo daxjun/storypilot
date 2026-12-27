@@ -60,37 +60,36 @@ export function LiveEditorial({ onUpdated }: { onUpdated?: () => void }) {
   async function runAll() {
     if(active.current || !episodes.length || !token)return;
     active.current=true; stopBulk.current=false; setLoading(true); setError("");
-    let completed=0, total=0, newCount=0, current="";
+    let completed=0, total=episodes.reduce((sum,ep)=>sum+ep.candidate_ids.length,0), newCount=0, current="";
     setWatch(""); setActivity(null);
     try {
-      // Preflight every episode using read-only requests before spending any quota.
-      const states: {episode:Episode; data:Result}[]=[];
+      // Check and process each episode before moving on; no full preflight.
+      total=episodes.reduce((sum,ep)=>sum+ep.candidate_ids.length,0);
       for(const ep of episodes){
-        setBulk({completed,total,episode:"Checking "+ep.episode_id+" (read-only)",newCount,running:true});
-        const data=await apiFetch<Result>("/api/editorial/live/episode/"+encodeURIComponent(ep.episode_id),{headers,signal:AbortSignal.timeout(30000)});
-        states.push({episode:ep,data}); total+=data.total; completed+=data.completed;
-      }
-      setBulk({completed,total,episode:"Ready",newCount,running:true});
-      for(const {episode,data:initial} of states){
         if(stopBulk.current) break;
-        current=episode.episode_id;
+        current=ep.episode_id;
+        setWatch(""); setActivity(null);
+        setBulk({completed,total,episode:"Checking "+current+" (read-only)",newCount,running:true});
+        const initial=await apiFetch<Result>("/api/editorial/live/episode/"+encodeURIComponent(current),{headers,signal:AbortSignal.timeout(30000)});
+        if(stopBulk.current) break;
+        completed+=initial.completed;
+        setBulk({completed,total,episode:current+(initial.completed===initial.total?" — already saved":" — starting backend evaluation"),newCount,running:true});
         if(initial.completed===initial.total) continue;
-        setBulk({completed,total,episode:current+" — waiting for backend evaluation",newCount,running:true});
-        setActivity(null); setWatch(current);
+        setWatch(current);
         const data=await apiFetch<Result>("/api/editorial/live/episode",{method:"POST",headers,body:JSON.stringify({episode_id:current}),signal:AbortSignal.timeout(110000)});
         completed+=data.completed-initial.completed; newCount+=data.new??0;
-        setBulk({completed,total,episode:current,newCount,running:true});
+        setBulk({completed,total,episode:current+" — response received",newCount,running:true});
         if(selected===current) setResult(data);
         onUpdated?.();
         if(data.failed?.length || data.completed!==data.total){
           throw new Error("Stopped at "+current+". Some results are missing. Saved progress is retained; check Gemini usage before manually resuming.");
         }
       }
-      if(stopBulk.current)setError("Paused after the current episode. Run again to resume; saved candidates are skipped.");
+      if(stopBulk.current)setError("Paused after the current request. Run again to resume; saved candidates are skipped.");
     } catch(e){
       setError("Bulk evaluation paused. "+String(e)+" Check usage and the browser network response before manually resuming; a timed-out request may still be running on the server.");
     } finally {
-      setBulk({completed,total,episode:current?current+" — stopped; saved progress can be checked before resuming":"Preflight stopped; no bulk model request started",newCount,running:false});
+      setBulk({completed,total,episode:stopBulk.current?"Paused at "+current:completed===total?"All shortlisted candidates checked":"Stopped at "+(current||"initialization")+"; check saved progress before resuming",newCount,running:false});
       active.current=false; setLoading(false); onUpdated?.();
     }
   }
@@ -100,7 +99,7 @@ export function LiveEditorial({ onUpdated }: { onUpdated?: () => void }) {
     <Button variant="outline" disabled={!token||loading} onClick={load}>Load episodes</Button>
     {episodes.length>0&&<><div className="space-y-2 rounded border p-3">
       <p className="font-semibold">Evaluate all episodes</p>
-      <p className="text-sm text-muted-foreground">Top 10 shortlisted candidates per episode. Sequential processing, up to 5 candidates per Gemini request. Existing results are skipped. Keep this tab open; no automatic retries.</p>
+      <p className="text-sm text-muted-foreground">Top 10 shortlisted candidates per episode. Checks and evaluates each episode immediately, up to 5 candidates per Gemini request. Existing results are skipped. Keep this tab open; no automatic retries.</p>
       <Button disabled={!token||loading} onClick={runAll}>Evaluate all missing candidates</Button>
       {bulk?.running&&<Button variant="outline" onClick={()=>{stopBulk.current=true;}}>Pause after current episode</Button>}
       {bulk&&<><progress className="w-full" value={bulk.completed} max={bulk.total||1}/><p className="text-sm">{bulk.completed}/{bulk.total} candidates evaluated · {bulk.newCount} newly saved</p><p className="text-sm">{bulk.episode||"Checking saved results…"}</p></>}
