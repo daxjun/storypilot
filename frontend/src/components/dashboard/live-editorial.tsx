@@ -54,7 +54,8 @@ export function LiveEditorial({ onUpdated }: { onUpdated?: () => void }) {
       // Preflight every episode using read-only requests before spending any quota.
       const states: {episode:Episode; data:Result}[]=[];
       for(const ep of episodes){
-        const data=await apiFetch<Result>("/api/editorial/live/episode/"+encodeURIComponent(ep.episode_id),{headers});
+        setBulk({completed,total,episode:"Checking "+ep.episode_id+" (read-only)",newCount,running:true});
+        const data=await apiFetch<Result>("/api/editorial/live/episode/"+encodeURIComponent(ep.episode_id),{headers,signal:AbortSignal.timeout(30000)});
         states.push({episode:ep,data}); total+=data.total; completed+=data.completed;
       }
       setBulk({completed,total,episode:"Ready",newCount,running:true});
@@ -62,8 +63,8 @@ export function LiveEditorial({ onUpdated }: { onUpdated?: () => void }) {
         if(stopBulk.current) break;
         current=episode.episode_id;
         if(initial.completed===initial.total) continue;
-        setBulk({completed,total,episode:current,newCount,running:true});
-        const data=await apiFetch<Result>("/api/editorial/live/episode",{method:"POST",headers,body:JSON.stringify({episode_id:current})});
+        setBulk({completed,total,episode:current+" — waiting for backend evaluation",newCount,running:true});
+        const data=await apiFetch<Result>("/api/editorial/live/episode",{method:"POST",headers,body:JSON.stringify({episode_id:current}),signal:AbortSignal.timeout(110000)});
         completed+=data.completed-initial.completed; newCount+=data.new??0;
         setBulk({completed,total,episode:current,newCount,running:true});
         if(selected===current) setResult(data);
@@ -74,9 +75,9 @@ export function LiveEditorial({ onUpdated }: { onUpdated?: () => void }) {
       }
       if(stopBulk.current)setError("Paused after the current episode. Run again to resume; saved candidates are skipped.");
     } catch(e){
-      setError("Bulk evaluation paused. "+String(e)+" Check usage before manually resuming.");
+      setError("Bulk evaluation paused. "+String(e)+" Check usage and the browser network response before manually resuming; a timed-out request may still be running on the server.");
     } finally {
-      setBulk({completed,total,episode:current,newCount,running:false});
+      setBulk({completed,total,episode:current?current+" — stopped; saved progress can be checked before resuming":"Preflight stopped; no bulk model request started",newCount,running:false});
       active.current=false; setLoading(false); onUpdated?.();
     }
   }
