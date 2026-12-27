@@ -15,6 +15,8 @@ export function LiveEditorial({ onUpdated }: { onUpdated?: () => void }) {
   const [error,setError]=useState("");
   const [loading,setLoading]=useState(false);
   const active=useRef(false);
+  const stopBulk=useRef(false);
+  const [bulk,setBulk]=useState<{completed:number;total:number;episode:string;newCount:number;running:boolean}|null>(null);
   const headers={"X-Storypilot-Token":token,"Content-Type":"application/json"};
   async function load() {
     if(active.current)return;
@@ -44,11 +46,51 @@ export function LiveEditorial({ onUpdated }: { onUpdated?: () => void }) {
       onUpdated?.();
     }catch(e){setError(String(e));}finally{active.current=false;setLoading(false);}
   }
+  async function runAll() {
+    if(active.current || !episodes.length || !token)return;
+    active.current=true; stopBulk.current=false; setLoading(true); setError("");
+    let completed=0, total=0, newCount=0, current="";
+    try {
+      // Preflight every episode using read-only requests before spending any quota.
+      const states: {episode:Episode; data:Result}[]=[];
+      for(const ep of episodes){
+        const data=await apiFetch<Result>("/api/editorial/live/episode/"+encodeURIComponent(ep.episode_id),{headers});
+        states.push({episode:ep,data}); total+=data.total; completed+=data.completed;
+      }
+      setBulk({completed,total,episode:"Ready",newCount,running:true});
+      for(const {episode,data:initial} of states){
+        if(stopBulk.current) break;
+        current=episode.episode_id;
+        if(initial.completed===initial.total) continue;
+        setBulk({completed,total,episode:current,newCount,running:true});
+        const data=await apiFetch<Result>("/api/editorial/live/episode",{method:"POST",headers,body:JSON.stringify({episode_id:current})});
+        completed+=data.completed-initial.completed; newCount+=data.new??0;
+        setBulk({completed,total,episode:current,newCount,running:true});
+        if(selected===current) setResult(data);
+        onUpdated?.();
+        if(data.failed?.length || data.completed!==data.total){
+          throw new Error("Stopped at "+current+". Some results are missing. Saved progress is retained; check Gemini usage before manually resuming.");
+        }
+      }
+      if(stopBulk.current)setError("Paused after the current episode. Run again to resume; saved candidates are skipped.");
+    } catch(e){
+      setError("Bulk evaluation paused. "+String(e)+" Check usage before manually resuming.");
+    } finally {
+      setBulk({completed,total,episode:current,newCount,running:false});
+      active.current=false; setLoading(false); onUpdated?.();
+    }
+  }
   return <Card><CardHeader><CardTitle>Gemini editorial evaluation</CardTitle></CardHeader><CardContent className="flex flex-col gap-3">
     <p className="text-sm text-muted-foreground">Owner-only. Top 10 shortlisted candidates per episode, up to 5 per Gemini request. Saved evaluations are reused.</p>
     <label className="text-sm">Owner token<input type="password" autoComplete="off" className="mt-1 block w-full rounded border bg-background p-2" value={token} onChange={e=>setToken(e.target.value)}/></label>
     <Button variant="outline" disabled={!token||loading} onClick={load}>Load episodes</Button>
-    {episodes.length>0&&<><label className="text-sm">Episode<select disabled={loading} className="mt-1 block w-full rounded border bg-background p-2" value={selected} onChange={e=>choose(e.target.value)}>{episodes.map(ep=><option key={ep.episode_id} value={ep.episode_id}>{ep.episode_id} — {ep.candidate_ids.length} candidates</option>)}</select></label>
+    {episodes.length>0&&<><div className="space-y-2 rounded border p-3">
+      <p className="font-semibold">Evaluate all episodes</p>
+      <p className="text-sm text-muted-foreground">Top 10 shortlisted candidates per episode. Sequential processing, up to 5 candidates per Gemini request. Existing results are skipped. Keep this tab open; no automatic retries.</p>
+      <Button disabled={!token||loading} onClick={runAll}>Evaluate all missing candidates</Button>
+      {bulk?.running&&<Button variant="outline" onClick={()=>{stopBulk.current=true;}}>Pause after current episode</Button>}
+      {bulk&&<><progress className="w-full" value={bulk.completed} max={bulk.total||1}/><p className="text-sm">{bulk.completed}/{bulk.total} candidates evaluated · {bulk.newCount} newly saved</p><p className="text-sm">{bulk.episode||"Checking saved results…"}</p></>}
+    </div><label className="text-sm">Episode<select disabled={loading} className="mt-1 block w-full rounded border bg-background p-2" value={selected} onChange={e=>choose(e.target.value)}>{episodes.map(ep=><option key={ep.episode_id} value={ep.episode_id}>{ep.episode_id} — {ep.candidate_ids.length} candidates</option>)}</select></label>
     <Button disabled={!selected||!token||loading||!!result&&result.completed===result.total} onClick={run}>{loading?"Loading / evaluating…":result&&result.completed===result.total?"All evaluated":"Evaluate missing candidates (max 10)"}</Button></>}
     {error&&<p role="alert" className="text-sm text-destructive">{error}</p>}
     {result&&<div className="space-y-3 text-sm"><p className="font-semibold">{result.completed}/{result.total} evaluated{result.new!==undefined?" · "+result.new+" newly saved":""}</p>{result.results.map(r=><div key={r.candidate_id ?? r.candidate?.candidate_id ?? JSON.stringify(r)} className="rounded border p-3"><p className="font-semibold">{r.candidate_id ?? r.candidate?.candidate_id ?? "Unknown candidate"} · Score: {r.final_editorial_score}</p><p>Hook: {r.evaluation.hook}</p><p>Cliffhanger: {r.evaluation.cliffhanger}</p><p>Why it works: {r.evaluation.why_it_works}</p></div>)}</div>}
