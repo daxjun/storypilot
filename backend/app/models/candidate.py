@@ -12,8 +12,8 @@ class CandidateClip(BaseModel):
     start_seconds: float = Field(ge=0)
     end_seconds: float = Field(gt=0)
 
-    # Candidate windows are currently generated in whole seconds.
-    duration_seconds: int = Field(ge=20, le=60)
+    # Screenplay-derived duration; V2 allows configurable tolerance up to 63 seconds.
+    duration_seconds: float = Field(ge=1, le=63)
 
     start_time: str
     end_time: str

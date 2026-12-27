@@ -28,7 +28,7 @@ app.add_middleware(
         "http://127.0.0.1:3001",
     ],
     allow_credentials=True,
-    allow_methods=["GET"],
+    allow_methods=["GET", "POST", "OPTIONS"],
     allow_headers=["*"],
 )
 
@@ -353,3 +353,18 @@ def get_dashboard():
         ],
         "candidates_per_episode": per_ep, "final_scores": scores, "recent_activity": [],
     }
+
+
+# V2 preview: bounded, read-only proposal generation; no provider calls.
+from app.services.editorial_proposals import PromoRequest, propose
+
+@app.post("/api/editorial/preview")
+async def editorial_preview(episode_id: str, request: PromoRequest):
+    raw = await parse_episode_file(episode_id)
+    from app.models.episode import Episode
+    episode = Episode.model_validate(raw)
+    return {"episode_id": episode_id, "proposals": propose(episode, request), "screenplay_only": True}
+
+# Owner-only live evaluation routes.
+from app.services.live_editorial import router as live_editorial_router
+app.include_router(live_editorial_router)
