@@ -132,15 +132,16 @@ async def evaluate_live(candidate_id: str, x_storypilot_token: str | None = Head
         raise HTTPException(502, "Gemini evaluation failed. Check protected logs and model quota.")
     record = {"candidate_id": candidate_id, "candidate": raw, "evaluation_status": "completed", "evaluation": evaluation.model_dump(mode="json"), "final_editorial_score": score}
     from vercel.blob import put_blob
-    from vercel.blob.errors import BlobAlreadyExistsError
     try:
         await put_blob(pathname, json.dumps(record).encode(), access="private", content_type="application/json")
-    except BlobAlreadyExistsError:
-        saved = await read_saved(candidate_id)
-        if saved:
-            return {"evaluation": saved, "cached": True}
-        raise HTTPException(503, "Concurrent evaluation conflict; check logs before retrying.")
     except Exception:
         log.exception("Gemini succeeded but Blob write failed")
+        # Existing destination can be a concurrent winner; do not suppress unrelated errors.
+        try:
+            saved = await read_saved(candidate_id)
+        except Exception:
+            saved = None
+        if saved:
+            return {"evaluation": saved, "cached": True}
         raise HTTPException(503, "Gemini succeeded but storage failed. Check usage and logs before retrying.")
     return {"evaluation": record, "cached": False}
