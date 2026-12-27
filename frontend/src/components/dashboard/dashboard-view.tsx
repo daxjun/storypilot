@@ -157,10 +157,10 @@ export function DashboardView() {
           </section>
 
           <EditorialPreview />
-          <LiveEditorial onUpdated={refreshAll} />
           <RecentActivity events={data.recent_activity} />
         </div>
       )}
+      <LiveEditorial onUpdated={refreshAll} />
     </>
   );
 }
