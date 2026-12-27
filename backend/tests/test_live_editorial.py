@@ -46,3 +46,18 @@ async def test_missing_gemini_configuration_fails_before_call(monkeypatch):
     with pytest.raises(HTTPException) as exc:
         asyncio.run(live.evaluate_live("candidate_1", "owner-secret"))
     assert exc.value.status_code == 503
+
+
+def test_merge_live_success_updates_all_statuses(monkeypatch):
+    from app import main
+    monkeypatch.setattr(main, "top_candidates", lambda: [{"candidate_id": x} for x in ("a", "b", "c")])
+    rows = [{"candidate_id": x, "episode_id": "ep_001", "status": s} for x, s in [("a", "evaluated"), ("b", "failed"), ("c", "shortlisted")]]
+    original = {"candidate_id": "a", "evaluation": {}, "final_editorial_score": 8}
+    live_record = lambda cid, score: {"candidate_id": cid, "evaluation_status": "completed", "evaluation": {}, "final_editorial_score": score, "result_source": "live"}
+    merged, done, failed = main.merge_live_state((rows, {"a": original}, {"b": {"error": "old"}}), {"a": live_record("a", 2), "b": live_record("b", 9), "outside": live_record("outside", 10)})
+    assert done["a"]["final_editorial_score"] == 8
+    assert done["b"]["final_editorial_score"] == 9
+    assert done["b"]["result_source"] == "live"
+    assert not failed
+    assert [r["status"] for r in merged] == ["evaluated", "evaluated", "shortlisted"]
+    assert merged[1]["final_editorial_score"] == 9

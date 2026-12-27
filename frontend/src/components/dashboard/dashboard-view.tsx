@@ -9,6 +9,7 @@ import {
   Film,
   ListChecks,
   ListOrdered,
+  RefreshCw,
   ScrollText,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -40,7 +41,10 @@ export function DashboardView() {
   const {
     data: evaluationStatus,
     loading: evaluationLoading,
+    reload: reloadEvaluations,
   } = useAsync(getEvaluationStatus);
+
+  const refreshAll = () => { reload(); reloadEvaluations(); };
 
   return (
     <>
@@ -48,11 +52,11 @@ export function DashboardView() {
         title="Dashboard"
         description="An overview of screenplay processing, clip discovery and editorial evaluation."
         actions={
-          <Button asChild size="sm">
+          <div className="flex gap-2"><Button variant="outline" size="sm" onClick={refreshAll}><RefreshCw /> Refresh</Button><Button asChild size="sm">
             <Link href="/rankings">
               <ListOrdered /> View rankings
             </Link>
-          </Button>
+          </Button></div>
         }
       />
 
@@ -153,7 +157,7 @@ export function DashboardView() {
           </section>
 
           <EditorialPreview />
-          <LiveEditorial />
+          <LiveEditorial onUpdated={refreshAll} />
           <RecentActivity events={data.recent_activity} />
         </div>
       )}

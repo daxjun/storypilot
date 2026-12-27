@@ -54,7 +54,7 @@ async def candidates(x_storypilot_token: str | None = Header(default=None)):
     from app import main
     try:
         rows = main.top_candidates()
-        completed = main.eval_maps()[0]
+        completed = (await main.current_candidate_state())[1]
         result = []
         for row in rows:
             cid = row.get("candidate_id")
@@ -89,13 +89,13 @@ async def evaluate_live(candidate_id: str, x_storypilot_token: str | None = Head
     try:
         cached = await read_saved(candidate_id)
         if cached:
-            return {"evaluation": cached, "cached": True}
+            return {"evaluation": cached, "cached": True, "source": "live"}
         raw = next((c for c in main.top_candidates() if c.get("candidate_id") == candidate_id), None)
         if raw is None:
             raise HTTPException(404, "Candidate is not in the top-50 shortlist.")
         existing = main.eval_maps()[0].get(candidate_id)
         if existing:
-            return {"evaluation": existing, "cached": True}
+            return {"evaluation": existing, "cached": True, "source": "original"}
     except HTTPException:
         raise
     except Exception:
@@ -130,10 +130,11 @@ async def evaluate_live(candidate_id: str, x_storypilot_token: str | None = Head
     except Exception:
         log.exception("Gemini evaluation failed")
         raise HTTPException(502, "Gemini evaluation failed. Check protected logs and model quota.")
-    record = {"candidate_id": candidate_id, "candidate": raw, "evaluation_status": "completed", "evaluation": evaluation.model_dump(mode="json"), "final_editorial_score": score}
+    from datetime import datetime, timezone
+    record = {"candidate_id": candidate_id, "candidate": raw, "evaluation_status": "completed", "saved_at": datetime.now(timezone.utc).isoformat(), "evaluation": evaluation.model_dump(mode="json"), "final_editorial_score": score}
     from vercel.blob import put_blob
     try:
-        await put_blob(pathname, json.dumps(record).encode(), access="private", content_type="application/json")
+        await put_blob(pathname, json.dumps(record).encode(), access="private", content_type="application/json", cache_control_max_age=0)
     except Exception:
         log.exception("Gemini succeeded but Blob write failed")
         # Existing destination can be a concurrent winner; do not suppress unrelated errors.
@@ -142,6 +143,6 @@ async def evaluate_live(candidate_id: str, x_storypilot_token: str | None = Head
         except Exception:
             saved = None
         if saved:
-            return {"evaluation": saved, "cached": True}
+            return {"evaluation": saved, "cached": True, "source": "live"}
         raise HTTPException(503, "Gemini succeeded but storage failed. Check usage and logs before retrying.")
-    return {"evaluation": record, "cached": False}
+    return {"evaluation": record, "cached": False, "source": "live"}

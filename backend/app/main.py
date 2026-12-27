@@ -1,4 +1,4 @@
-"""StoryPilot read-only API. Loads the already processed local dataset; never calls Gemini."""
+"""StoryPilot API. Reads original and persisted live editorial evaluations."""
 from __future__ import annotations
 
 import asyncio
@@ -175,6 +175,61 @@ def candidate_state():
     return rows, done, failed
 
 
+async def load_live_records(selected_ids: set[str]) -> dict:
+    """Read only persisted, validated top-shortlist records; never invoke a model."""
+    if not USING_VERCEL_BLOB:
+        return {}
+    from vercel.blob import get_blob, query_blobs
+    prefix = "storypilot/editorial-v2/evaluations/"
+    found = {}
+    async for item in query_blobs(prefix=prefix):
+        pathname = item.pathname
+        if not pathname.startswith(prefix) or not pathname.endswith(".json"):
+            continue
+        cid = pathname[len(prefix):-5]
+        if cid not in selected_ids:
+            continue
+        obj = await get_blob(pathname, access="private")
+        record = json.loads(obj.body)
+        if (not isinstance(record, dict) or record.get("candidate_id") != cid
+                or record.get("evaluation_status") != "completed"
+                or not isinstance(record.get("evaluation"), dict)
+                or not isinstance(record.get("final_editorial_score"), (int, float))
+                or isinstance(record.get("final_editorial_score"), bool)
+                or not 0 <= record["final_editorial_score"] <= 10):
+            raise ValueError("Invalid persisted evaluation for " + cid)
+        found[cid] = {**record, "result_source": "live", "saved_at": item.uploaded_at.isoformat()}
+    return found
+
+
+def merge_live_state(base, live_records):
+    """Live success supersedes historical failure; original success remains authoritative."""
+    rows, original_done, original_failed = base
+    selected = {c.get("candidate_id") for c in top_candidates() if c.get("candidate_id")}
+    done = {cid: {**rec, "result_source": "original"} for cid, rec in original_done.items()}
+    failed = dict(original_failed)
+    for cid, rec in live_records.items():
+        if cid in selected and cid not in done:
+            done[cid] = rec
+            failed.pop(cid, None)
+    merged = []
+    for row in rows:
+        cid = row.get("candidate_id")
+        status = "evaluated" if cid in done else "failed" if cid in failed else row.get("status")
+        merged.append(to_candidate(row, status, done.get(cid)))
+    return merged, done, failed
+
+
+async def current_candidate_state():
+    try:
+        selected = {c.get("candidate_id") for c in top_candidates() if c.get("candidate_id")}
+        live = await load_live_records(selected)
+        return merge_live_state(candidate_state(), live)
+    except Exception as exc:
+        # Never silently display stale counters when the live store cannot be read.
+        raise HTTPException(503, "Live evaluation results could not be read; dashboard not refreshed.") from exc
+
+
 async def parse_episode_file(episode_id: str):
     meta = ep_metadata().get(episode_id)
     if not meta:
@@ -231,6 +286,7 @@ def frontend_evaluation(rec: dict | None):
         return None
     evaluation = dict(rec.get("evaluation") or {})
     evaluation["evaluation_status"] = "completed"
+    evaluation["result_source"] = rec.get("result_source", "original")
     evaluation["final_editorial_score"] = rec.get("final_editorial_score")
     return evaluation
 
@@ -254,8 +310,8 @@ def health():
 
 
 @app.get("/api/episodes")
-def get_episodes():
-    rows, done, failed = candidate_state()
+async def get_episodes():
+    rows, done, failed = await current_candidate_state()
     output = []
     for epid, meta in sorted(ep_metadata().items(), key=lambda kv: int(kv[1].get("episode_number", 0))):
         output.append({"episode_id": epid, "show_id": "storypilot", "episode_number": meta.get("episode_number", episode_number(epid)), "filename": meta.get("filename", ""), "logline": "", "continuity_notes": [], "stats": stats_for_episode(epid, rows, meta, done, failed)})
@@ -265,7 +321,7 @@ def get_episodes():
 @app.get("/api/episodes/{episode_id}")
 async def get_episode(episode_id: str):
     raw = frontend_episode(await parse_episode_file(episode_id))
-    rows, done, failed = candidate_state()
+    rows, done, failed = await current_candidate_state()
     meta = ep_metadata().get(episode_id, {})
     raw["stats"] = stats_for_episode(episode_id, rows, meta, done, failed)
     raw["candidates"] = [r for r in rows if r.get("episode_id") == episode_id]
@@ -273,8 +329,8 @@ async def get_episode(episode_id: str):
 
 
 @app.get("/api/candidates")
-def get_candidates(episode_id: str | None = Query(default=None), status: str | None = Query(default=None)):
-    rows, _, _ = candidate_state()
+async def get_candidates(episode_id: str | None = Query(default=None), status: str | None = Query(default=None)):
+    rows, _, _ = await current_candidate_state()
     if episode_id:
         rows = [r for r in rows if r.get("episode_id") == episode_id]
     if status:
@@ -284,7 +340,7 @@ def get_candidates(episode_id: str | None = Query(default=None), status: str | N
 
 @app.get("/api/candidates/{candidate_id}")
 async def get_candidate(candidate_id: str):
-    rows, done, failed = candidate_state()
+    rows, done, failed = await current_candidate_state()
     candidate = next((r for r in rows if r.get("candidate_id") == candidate_id), None)
     if not candidate:
         raise HTTPException(404, "Candidate not found")
@@ -299,8 +355,8 @@ async def get_candidate(candidate_id: str):
 
 
 @app.get("/api/rankings")
-def get_rankings():
-    rows, done, failed = candidate_state()
+async def get_rankings():
+    rows, done, failed = await current_candidate_state()
     ranked = []
     for cid, rec in done.items():
         candidate = next((r for r in rows if r.get("candidate_id") == cid), None)
@@ -319,22 +375,22 @@ def get_rankings():
 
 
 @app.get("/api/evaluations/status")
-def get_evaluation_status():
-    rows, done, failed = candidate_state()
+async def get_evaluation_status():
+    rows, done, failed = await current_candidate_state()
     selected = [r for r in rows if r.get("status") in ("shortlisted", "evaluated", "failed")]
     output = []
     for r in selected:
         cid = r["candidate_id"]
         rec = done.get(cid)
         err = failed.get(cid)
-        output.append({"candidate_id": cid, "episode_id": r["episode_id"], "episode_number": r["episode_number"], "status": r["status"], "final_editorial_score": rec.get("final_editorial_score") if rec else None, "error_message": str(err.get("error", "Evaluation failed")) if err else None, "updated_at": None})
+        output.append({"candidate_id": cid, "episode_id": r["episode_id"], "episode_number": r["episode_number"], "status": r["status"], "final_editorial_score": rec.get("final_editorial_score") if rec else None, "error_message": str(err.get("error", "Evaluation failed")) if err else None, "updated_at": rec.get("saved_at") if rec else None, "result_source": rec.get("result_source") if rec else None})
     return {"total_selected": len(output), "completed": len(done), "failed": len(failed), "pending": sum(1 for x in output if x["status"] == "shortlisted"), "rows": output}
 
 
 @app.get("/api/dashboard")
-def get_dashboard():
+async def get_dashboard():
     summary = dataset()
-    rows, done, failed = candidate_state()
+    rows, done, failed = await current_candidate_state()
     episodes = list(ep_metadata().values())
     selected = [r for r in rows if r.get("status") in ("shortlisted", "evaluated", "failed")]
     scores = [float(rec["final_editorial_score"]) for rec in done.values() if rec.get("final_editorial_score") is not None]
@@ -348,10 +404,11 @@ def get_dashboard():
             {"key": "ingestion", "label": "Screenplay ingestion", "status": "completed", "detail": f"{len(episodes)} episodes"},
             {"key": "generation", "label": "Candidate generation", "status": "completed", "detail": f"{summary.get('total_raw_candidates', 0)} raw candidates"},
             {"key": "deduplication", "label": "Deduplication", "status": "completed", "detail": f"{summary.get('total_shortlisted_candidates', 0)} shortlisted"},
-            {"key": "evaluation", "label": "Editorial evaluation", "status": "completed" if not failed else "failed", "detail": f"{len(done)} completed, {len(failed)} failed"},
+            {"key": "evaluation", "label": "Editorial evaluation", "status": "completed" if len(done) == len(selected) else "in_progress" if done else "failed" if failed else "pending", "detail": f"{len(done)}/{len(selected)} completed, {len(failed)} failed"},
             {"key": "ranking", "label": "Editorial ranking", "status": "completed" if done else "pending", "detail": f"{len(scores)} ranked"},
         ],
-        "candidates_per_episode": per_ep, "final_scores": scores, "recent_activity": [],
+        "candidates_per_episode": per_ep, "final_scores": scores,
+        "recent_activity": sorted([{"id": cid, "type": "evaluation_completed", "message": f"Gemini evaluation saved: {cid}", "timestamp": rec["saved_at"], "candidate_id": cid} for cid, rec in done.items() if rec.get("saved_at")], key=lambda x: x["timestamp"], reverse=True)[:10],
     }
 
 
