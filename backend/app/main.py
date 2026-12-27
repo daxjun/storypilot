@@ -364,3 +364,7 @@ async def editorial_preview(episode_id: str, request: PromoRequest):
     from app.models.episode import Episode
     episode = Episode.model_validate(raw)
     return {"episode_id": episode_id, "proposals": propose(episode, request), "screenplay_only": True}
+
+# Owner-only live evaluation routes.
+from app.services.live_editorial import router as live_editorial_router
+app.include_router(live_editorial_router)
